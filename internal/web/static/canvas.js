@@ -59,7 +59,9 @@ function showDashboard() {
       h('button', { class: 'btn', onclick: settingsModal }, 'Configurações'),
       h('button', { class: 'btn', onclick: async () => { await api('POST', '/api/logout'); boot(); } }, 'Sair')),
     h('div', { class: 'netbar' }, chips, h('span', { class: 'linkhint', hidden: true })), metrics,
-    h('div', { class: 'workspace' }, stage, side));
+    h('div', { class: 'workspace' }, stage, side),
+    h('button', { class: 'assistant-launch', type: 'button', 'aria-label': 'Conversar com Sentinela IA', onclick: assistantModal },
+      h('span', { class: 'assistant-avatar' }, 'S'), h('span', null, 'Sentinela IA')));
   map.el = { stats, chips, side, stage, metrics };
   document.addEventListener('click', e => { if (!e.target.closest('.menu')) closeMenus(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && map.linking) stopLinking(); });
