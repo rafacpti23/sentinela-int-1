@@ -433,7 +433,7 @@ async function historyModal() {
           detail ? h('p', { class: 'history-event-detail' }, detail) : null,
           h('div', { class: 'history-event-meta' },
             e.user ? h('span', null, h('b', null, 'Usuário '), e.user) : null,
-            e.ip ? h('span', null, h('b', null, 'Origem '), ip(e.ip)) : null))));
+            e.ip ? h('span', null, h('b', null, 'Origem '), ip(e.ip)) : null)));
     }));
   }
   [search, category, serverFilter, period].forEach(el => el.addEventListener(el === search ? 'input' : 'change', render));

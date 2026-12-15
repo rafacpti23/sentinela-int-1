@@ -18,10 +18,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
+      - name: Baixar dependências estáticas do painel
+        run: make vendor
+      - name: Validar JavaScript do painel
+        run: node --check internal/web/static/app.js && node --check internal/web/static/canvas.js
       - name: Compilar painel e agentes
         run: |
           set -euo pipefail
