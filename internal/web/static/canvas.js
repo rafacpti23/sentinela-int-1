@@ -28,7 +28,7 @@ Object.assign(SVC_COLOR, { cloud: '#f6821f', gpu: '#a371f7', proxy: '#4cc2ff' })
 //   ctrOpen  servidores com os containers expandidos no mapa (lembrado no navegador)
 //   ctrFold  grupos de containers recolhidos no painel;  ctrSearch: busca na lista
 //   live     containers relidos por SSH depois de uma ação {id: {at, list}}: valem até o agente enviar algo mais novo
-const map = { data: null, net: '', search: '', selected: null, linking: null, view: null, pos: {}, dirtyPos: {}, pinned: new Set(),
+const map = { data: null, metrics: null, net: '', search: '', selected: null, linking: null, view: null, pos: {}, dirtyPos: {}, pinned: new Set(),
   ctr: null, ctrOpen: new Set(), ctrFold: new Set(), ctrSearch: '', live: {} };
 try { map.ctrOpen = new Set(JSON.parse(localStorage.getItem('sentinela-ctr') || '[]')); } catch (e) { /* sem storage: tudo recolhido */ }
 
@@ -51,22 +51,23 @@ function showDashboard() {
       h('button', { role: 'menuitem', onclick: () => { closeMenus(); startLinking(); } }, icon2('app'), ' Conexão entre dois nós')));
   const side = h('aside', { class: 'side', 'aria-live': 'polite' });
   const stage = h('div', { class: 'stage' });
+  const metrics = h('section', { class: 'metrics-ribbon', 'aria-label': 'Métricas dos servidores' });
   fill(app,
     h('header', { class: 'top' },
       h('div', { class: 'brand' }, 'Senti', h('b', null, 'nela')), stats, h('div', { class: 'spacer' }), search, eye, addMenu,
       h('button', { class: 'btn', onclick: () => historyModal() }, 'Histórico'),
       h('button', { class: 'btn', onclick: settingsModal }, 'Configurações'),
       h('button', { class: 'btn', onclick: async () => { await api('POST', '/api/logout'); boot(); } }, 'Sair')),
-    h('div', { class: 'netbar' }, chips, h('span', { class: 'linkhint', hidden: true })),
+    h('div', { class: 'netbar' }, chips, h('span', { class: 'linkhint', hidden: true })), metrics,
     h('div', { class: 'workspace' }, stage, side));
-  map.el = { stats, chips, side, stage };
+  map.el = { stats, chips, side, stage, metrics };
   document.addEventListener('click', e => { if (!e.target.closest('.menu')) closeMenus(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && map.linking) stopLinking(); });
   applyIPs();
   refresh = async () => {
     try {
-      const [srv, m] = await Promise.all([api('GET', '/api/servers'), api('GET', '/api/netmap')]);
-      servers = srv; map.data = m;
+      const [srv, m, metrics] = await Promise.all([api('GET', '/api/servers'), api('GET', '/api/netmap'), api('GET', '/api/metrics?hours=6')]);
+      servers = srv; map.data = m; map.metrics = metrics;
       for (const s of servers) {
         const l = map.live[s.id], got = s.report ? new Date(s.report.collected_at).getTime() : Infinity;
         if (!l) continue;
@@ -78,7 +79,7 @@ function showDashboard() {
       for (const [id, p] of Object.entries(m.canvas.pos || {})) if (!map.dirtyPos[id]) { map.pos[id] = p; map.pinned.add(id); }
       // não redesenha o painel enquanto a busca de containers tem o foco (perderia o que está sendo digitado)
       const keep = focusKey();
-      drawStats(); drawChips(); drawMap(); if (map.selected && !document.activeElement?.classList.contains('ctr-search')) drawSide();
+      drawStats(); drawMetrics(); drawChips(); drawMap(); if (map.selected && !document.activeElement?.classList.contains('ctr-search')) drawSide();
       restoreFocus(keep);
     } catch (e) { /* tenta de novo no próximo ciclo */ }
   };
@@ -97,6 +98,30 @@ function drawStats() {
     h('span', { class: 'stat' }, h('b', { class: 'ok' }, on), 'no ar'),
     h('span', { class: 'stat' }, h('b', { class: off ? 'bad' : '' }, off), 'fora do ar'),
     avg != null ? h('span', { class: 'stat' }, h('b', null, avg), 'segurança média') : null);
+}
+
+function drawMetrics() {
+  if (!map.el?.metrics) return;
+  const online = servers.filter(s => s.status === 'online');
+  const latest = online.map(s => s.report).filter(Boolean);
+  const sets = [
+    { key: 'cpu', title: 'CPU', unit: '%', color: '#4cc2ff', value: r => r.cpu_pct || 0 },
+    { key: 'mem', title: 'Memória', unit: '%', color: '#a371f7', value: r => r.mem_total_mb ? 100 * r.mem_used_mb / r.mem_total_mb : 0 },
+    { key: 'disk', title: 'Disco', unit: '%', color: '#3fb950', value: r => r.disk_total_gb ? 100 * r.disk_used_gb / r.disk_total_gb : 0 },
+  ];
+  const series = map.metrics?.series || [];
+  fill(map.el.metrics,
+    h('div', { class: 'metric-heading' }, h('b', null, 'Visão do sistema'), h('span', null, online.length + ' servidores online · últimas 6 horas')),
+    ...sets.map(set => {
+      const vals = series.flatMap(x => (x.samples || []).map(p => ({ at: new Date(p.time).getTime(), value: set.key === 'cpu' ? p.cpu : set.key === 'mem' ? (p.mem_total_mb ? 100*p.mem_used_mb/p.mem_total_mb : 0) : (p.disk_total_gb ? 100*p.disk_used_gb/p.disk_total_gb : 0) }))).filter(x => Number.isFinite(x.at)).sort((a,b)=>a.at-b.at);
+      const points = vals.slice(-40), max = Math.max(100, ...points.map(x=>x.value));
+      const path = points.map((x,i)=>`${i?'L':'M'} ${(i/(Math.max(points.length-1,1))*100).toFixed(1)} ${(30-Math.min(28,x.value/max*28)).toFixed(1)}`).join(' ');
+      const avg = latest.length ? latest.reduce((a,r)=>a+set.value(r),0)/latest.length : null;
+      return h('article', { class: 'metric-card' }, h('div', { class: 'metric-label' }, set.title, h('b', null, avg == null ? '—' : avg.toFixed(1).replace('.', ',') + set.unit)),
+        sv('svg', { viewBox: '0 0 100 32', preserveAspectRatio: 'none', role: 'img', 'aria-label': set.title + ' nas últimas seis horas' },
+          sv('path', { d: path || 'M0 30 L100 30', fill: 'none', stroke: set.color, 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' })),
+        h('small', null, vals.length ? points.length + ' amostras recentes' : 'Aguardando dados do agente'));
+    }));
 }
 
 // ---------- modelo: junta o que os agentes viram com o que o usuário desenhou ----------
@@ -562,6 +587,10 @@ function serverSide(s) {
       meter('CPU', r.cpu_pct), meter('Memória', r.mem_total_mb ? 100 * r.mem_used_mb / r.mem_total_mb : 0), meter('Disco /', r.disk_total_gb ? 100 * r.disk_used_gb / r.disk_total_gb : 0)) : null,
     !r && s.status === 'pending' ? h('div', { class: 'note' }, 'Agente instalado; aguardando o primeiro envio (até 1 minuto).') : null,
     !r && s.status === 'no_agent' ? h('div', { class: 'note' }, 'Sem agente: sem indicadores, logins nem rede. ', h('button', { class: 'btn small', onclick: e => installAgent(s, e.target) }, 'Instalar agente')) : null,
+    r ? h('div', { class: 'side-sec security-actions' }, h('h4', null, 'Proteção do servidor'),
+      !r.fail2ban.installed ? h('button', { class: 'btn small', onclick: e => installSecurity(s, 'fail2ban', e.currentTarget) }, 'Instalar Fail2ban agora') : null,
+      r.firewall.kind === 'nenhum' ? h('button', { class: 'btn small', onclick: e => installSecurity(s, 'firewall', e.currentTarget) }, 'Instalar firewall agora') : null,
+      r.firewall.kind === 'nenhum' ? h('small', { class: 'muted' }, 'A instalação não ativa o firewall. Configure regras de SSH e aplicação antes de ativá-lo.') : null) : null,
     chips.length ? h('div', { class: 'side-sec chips' }, chips) : null,
     r && r.docker.installed ? containersSec(s, r.docker) : null,
     r && r.docker.swarm && r.docker.swarm.role === 'manager' ? swarmSec(s, r.docker.swarm) : null,
@@ -574,6 +603,18 @@ function serverSide(s) {
       h('button', { class: 'btn', onclick: () => terminalModal(s, 'htop') }, 'htop'),
       h('button', { class: 'btn', onclick: () => detailModal(s.id) }, 'Detalhes'),
       h('button', { class: 'btn', onclick: () => serverForm(s) }, 'Editar')));
+}
+
+async function installSecurity(s, component, button) {
+  const password = await askPassword('Confirmar instalação de segurança', 'Digite sua senha do painel para instalar ' + (component === 'fail2ban' ? 'Fail2ban' : 'um firewall') + ' em ' + s.name + '.');
+  if (!password) return;
+  button.disabled = true;
+  try {
+    const result = await api('POST', '/api/servers/' + encodeURIComponent(s.id) + '/security/install', { password, component });
+    toast(result.message || 'Instalação concluída.');
+    await refresh();
+  } catch (e) { toast(e.message || 'Não foi possível instalar o componente.'); }
+  finally { button.disabled = false; }
 }
 
 // ---------- containers ----------

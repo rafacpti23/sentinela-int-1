@@ -50,6 +50,7 @@ type Server struct {
 	AgentTokenHash string         `json:"agent_token_hash,omitempty"`
 	LastSeen       *time.Time     `json:"last_seen,omitempty"`
 	Report         *report.Report `json:"report,omitempty"`
+	Metrics        []MetricSample `json:"metrics,omitempty"`
 
 	CreatedAt       time.Time  `json:"created_at"`
 	LastCheck       *Check     `json:"last_check,omitempty"`
@@ -74,6 +75,45 @@ type Server struct {
 	// Containers: ações só com DockerManage ligado; protegidos não podem ser parados/removidos.
 	DockerManage    bool     `json:"docker_manage,omitempty"`
 	DockerProtected []string `json:"docker_protected,omitempty"` // nomes ou prefixos terminados em "*"
+}
+
+// MetricSample guarda uma amostra do agente para os gráficos de uso do painel.
+type MetricSample struct {
+	Time        time.Time `json:"time"`
+	CPU         float64   `json:"cpu"`
+	MemUsedMB   int64     `json:"mem_used_mb"`
+	MemTotalMB  int64     `json:"mem_total_mb"`
+	DiskUsedGB  float64   `json:"disk_used_gb"`
+	DiskTotalGB float64   `json:"disk_total_gb"`
+	Load        [3]float64 `json:"load"`
+}
+
+const (
+	metricRetention = 24 * time.Hour
+	maxMetricSamples = 1500
+)
+
+func (s *Server) recordMetric(rep *report.Report, now time.Time) {
+	at := rep.CollectedAt
+	if at.IsZero() || at.Before(now.Add(-2*time.Minute)) || at.After(now.Add(2*time.Minute)) {
+		at = now
+	}
+	if n := len(s.Metrics); n > 0 && at.Sub(s.Metrics[n-1].Time) < 30*time.Second {
+		return
+	}
+	s.Metrics = append(s.Metrics, MetricSample{Time: at, CPU: rep.CPUPct, MemUsedMB: rep.MemUsedMB,
+		MemTotalMB: rep.MemTotalMB, DiskUsedGB: rep.DiskUsedGB, DiskTotalGB: rep.DiskTotalGB, Load: rep.Load})
+	cutoff := now.Add(-metricRetention)
+	first := 0
+	for first < len(s.Metrics)-1 && s.Metrics[first].Time.Before(cutoff) {
+		first++
+	}
+	if first > 0 {
+		s.Metrics = append([]MetricSample(nil), s.Metrics[first:]...)
+	}
+	if len(s.Metrics) > maxMetricSamples {
+		s.Metrics = append([]MetricSample(nil), s.Metrics[len(s.Metrics)-maxMetricSamples:]...)
+	}
 }
 
 type Event struct {
