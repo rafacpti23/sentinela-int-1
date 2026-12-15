@@ -91,6 +91,16 @@ Cloudflare); só ligue se o painel não for acessível direto, sem o proxy.
 
 Os agentes se atualizam pelo painel: **Detalhes → Conexão e credenciais → Agente → Reinstalar**.
 
+### Builds automáticos do GitHub
+
+O workflow `.github/workflows/release.yml` compila o painel e os agentes para Linux amd64 e arm64.
+Pull requests para `main` só validam a compilação; cada push em `main` publica uma release com os
+binários e `SHA256SUMS`. A permissão para publicar releases fica restrita ao job de publicação.
+
+Instalações em Docker ou Swarm continuam seguindo as etapas manuais acima. Um servidor com um
+atualizador configurado para consultar as releases do GitHub pode baixar e ativar a versão nova;
+essa etapa de implantação é configurada no servidor, não pelo Compose.
+
 ### Backup e restauração
 
 Tudo o que o painel guarda está em **um arquivo** (`/data/sentinela.json`, no volume) mais a

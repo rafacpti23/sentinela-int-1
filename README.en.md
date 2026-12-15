@@ -102,6 +102,16 @@ is not directly accessible without the proxy.
 Agents are updated through the dashboard: **Details → Connection and
 credentials → Agent → Reinstall**.
 
+### Automatic GitHub builds
+
+The `.github/workflows/release.yml` workflow builds the dashboard and agents for Linux amd64 and
+arm64. Pull requests to `main` only validate the build; each push to `main` publishes a release
+with the binaries and `SHA256SUMS`. Only the release job receives permission to publish releases.
+
+Docker and Swarm installations still use the manual steps above. A server configured with an
+updater that checks GitHub releases can download and activate a new version; that deployment step
+is configured on the server, not by Compose.
+
 ### Backup and restore
 
 Everything stored by the dashboard is in **one file**
