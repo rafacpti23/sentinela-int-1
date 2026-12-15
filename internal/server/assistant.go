@@ -194,6 +194,44 @@ func (a *App) hAssistantModels(w http.ResponseWriter, r *http.Request) {
 		label := model.Name; if label == "" { label = id }
 		out = append(out, map[string]any{"id":id,"name":label,"methods":model.SupportedMethods})
 	}
+	// The Gemini model catalog currently omits Live-only models even when the
+	// API key is allowed to create a Live session. In that case validate the
+	// configured model by asking for a short-lived, single-use token and return
+	// only its model id, never the token itself.
+	if kind == "voice" && provider == "gemini" {
+		configured := strings.TrimPrefix(cfg.VoiceModel, "models/")
+		found := false
+		for _, item := range out { if item["id"] == configured { found = true; break } }
+		if configured != "" && !found {
+			modelID := "models/" + configured
+			now := time.Now().UTC()
+			payload := map[string]any{
+				"uses": 1,
+				"expireTime": now.Add(5 * time.Minute).Format(time.RFC3339),
+				"newSessionExpireTime": now.Add(time.Minute).Format(time.RFC3339),
+				"bidiGenerateContentSetup": map[string]any{
+					"model": modelID,
+					"generationConfig": map[string]any{"responseModalities": []string{"AUDIO"}},
+				},
+			}
+			b, _ := json.Marshal(payload)
+			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, "https://generativelanguage.googleapis.com/v1alpha/auth_tokens", bytes.NewReader(b))
+			if reqErr == nil {
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("x-goog-api-key", key)
+				resp, callErr := client.Do(req)
+				if callErr == nil {
+					body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20)); resp.Body.Close()
+					var token struct { Name string `json:"name"` }
+					if resp.StatusCode >= 200 && resp.StatusCode < 300 && json.Unmarshal(body, &token) == nil && token.Name != "" {
+						out = append(out, map[string]any{"id": configured, "name": configured, "methods": []string{"bidiGenerateContent"}})
+					}
+				}
+			}
+			cancel()
+		}
+	}
 	if len(out) == 0 { writeErr(w, 422, "A chave foi aceita, mas não encontrei modelos compatíveis com "+kind+" para esta conta."); return }
 	writeJSON(w, 200, map[string]any{"provider":provider,"kind":kind,"models":out})
 }
