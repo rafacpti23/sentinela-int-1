@@ -119,17 +119,101 @@ func (a *App) hAssistantSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w,200,map[string]any{"ok":true,"assistant":assistantView(&saved)})
 }
 
+type assistantModel struct {
+	ID string `json:"id"`
+	Name string `json:"name"`
+	SupportedMethods []string `json:"supportedGenerationMethods"`
+}
+type assistantModelResponse struct {
+	Data []assistantModel `json:"data"`
+	Models []assistantModel `json:"models"`
+}
+
+func assistantProviderMessage(status int, body []byte, secret string) string {
+	var payload struct { Error struct { Message string `json:"message"`; Code any `json:"code"`; Status string `json:"status"` } `json:"error"` }
+	_ = json.Unmarshal(body, &payload)
+	msg := strings.TrimSpace(payload.Error.Message)
+	if msg == "" { msg = strings.TrimSpace(string(body)) }
+	if secret != "" { msg = strings.ReplaceAll(msg, secret, "[chave ocultada]") }
+	msg = strings.Map(func(r rune) rune { if r < 32 && r != '\n' && r != '\t' { return -1 }; return r }, msg)
+	if len(msg) > 600 { msg = msg[:600] + "…" }
+	if msg == "" { return fmt.Sprintf("HTTP %d sem detalhes", status) }
+	return fmt.Sprintf("HTTP %d: %s", status, msg)
+}
+
+func (a *App) hAssistantModels(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	kind := r.URL.Query().Get("kind")
+	if kind != "chat" && kind != "voice" { writeErr(w, 422, "Use kind=chat ou kind=voice."); return }
+	var cfg AssistantSettings
+	a.store.View(func(d *Data) { if d.Assistant != nil { cfg = *d.Assistant } })
+	provider, endpoint, encrypted := cfg.Provider, cfg.Endpoint, cfg.APIKeyEnc
+	if kind == "voice" { provider, endpoint, encrypted = cfg.VoiceProvider, cfg.VoiceEndpoint, cfg.VoiceAPIKeyEnc }
+	key, err := a.vault.Open(encrypted, map[string]string{"chat":"assistant:chat-key", "voice":"assistant:voice-key"}[kind])
+	if err != nil { writeErr(w, 500, "Não foi possível abrir a chave configurada."); return }
+	if key == "" { writeErr(w, 409, "Salve uma chave de API em Configurações antes de buscar os modelos."); return }
+	apiURL, authHeader := "", "Authorization"
+	if provider == "gemini" {
+		version := "v1beta"
+		if kind == "voice" { version = "v1alpha" }
+		apiURL = "https://generativelanguage.googleapis.com/" + version + "/models"
+		authHeader = "x-goog-api-key"
+	} else {
+		apiURL = strings.TrimRight(endpoint, "/") + "/models"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second); defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil { writeErr(w, 422, "Endpoint de modelos inválido."); return }
+	req.Header.Set(authHeader, func() string { if authHeader == "Authorization" { return "Bearer " + key }; return key }())
+	client := &http.Client{Timeout:20*time.Second, CheckRedirect:func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil { writeErr(w, 502, "Não foi possível consultar os modelos do provedor."); return }
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil { writeErr(w, 502, "Falha ao ler a lista de modelos."); return }
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 { writeErr(w, 502, "Falha ao validar a chave/modelos: " + assistantProviderMessage(resp.StatusCode, body, key)); return }
+	var result assistantModelResponse
+	if err := json.Unmarshal(body, &result); err != nil { writeErr(w, 502, "O provedor retornou uma lista de modelos inválida."); return }
+	models := result.Data
+	if len(models) == 0 { models = result.Models }
+	out := make([]map[string]any, 0, len(models))
+	for _, model := range models {
+		id := model.ID; if id == "" { id = strings.TrimPrefix(model.Name, "models/") }
+		if id == "" { continue }
+		compatible := true
+		if kind == "voice" {
+			if provider == "gemini" {
+				compatible = false
+				for _, method := range model.SupportedMethods { if strings.EqualFold(method, "bidiGenerateContent") { compatible = true; break } }
+			} else {
+				lower := strings.ToLower(id)
+				compatible = strings.Contains(lower, "realtime") || strings.Contains(lower, "live") || strings.Contains(lower, "audio")
+			}
+		}
+		if !compatible { continue }
+		label := model.Name; if label == "" { label = id }
+		out = append(out, map[string]any{"id":id,"name":label,"methods":model.SupportedMethods})
+	}
+	if len(out) == 0 { writeErr(w, 422, "A chave foi aceita, mas não encontrei modelos compatíveis com "+kind+" para esta conta."); return }
+	writeJSON(w, 200, map[string]any{"provider":provider,"kind":kind,"models":out})
+}
+
 type assistantMessage struct { Role string `json:"role"`; Content string `json:"content"` }
 type assistantAction struct { ServerID string `json:"server_id"`; ServerName string `json:"server_name"`; Component string `json:"component"`; Label string `json:"label"` }
 type assistantToolCall struct { ID string `json:"id"`; Type string `json:"type"`; Function struct { Name string `json:"name"`; Arguments string `json:"arguments"` } `json:"function"` }
 type assistantCompletion struct { Choices []struct { Message struct { Role string `json:"role"`; Content string `json:"content"`; ToolCalls []assistantToolCall `json:"tool_calls"` } `json:"message"` } `json:"choices"` }
 
-func assistantTools() []any {
-	fn:=func(name,desc string,props map[string]any,required ...string) any { return map[string]any{"type":"function","function":map[string]any{"name":name,"description":desc,"parameters":map[string]any{"type":"object","properties":props,"required":required,"additionalProperties":false}}} }
+func assistantTools(provider string) []any {
+	fn:=func(name,desc string,props map[string]any,required ...string) any {
+		params:=map[string]any{"type":"object","properties":props}
+		if len(required)>0 { params["required"]=required }
+		if provider!="gemini" { params["additionalProperties"]=false }
+		return map[string]any{"type":"function","function":map[string]any{"name":name,"description":desc,"parameters":params}}
+	}
 	return []any{
 		fn("list_servers","Lista servidores cadastrados e situação atual.",map[string]any{}),
 		fn("server_status","Consulta métricas e estado de segurança de um servidor.",map[string]any{"server_id":map[string]string{"type":"string"}},"server_id"),
-		fn("recent_events","Consulta eventos recentes de auditoria e alertas.",map[string]any{"limit":map[string]any{"type":"integer","minimum":1,"maximum":20}}),
+		fn("recent_events","Consulta eventos recentes de auditoria e alertas.",map[string]any{"limit":map[string]any{"type":"integer"}}),
 		fn("propose_security_install","Prepara uma sugestão para instalar fail2ban ou firewall. Não executa a instalação.",map[string]any{"server_id":map[string]string{"type":"string"},"component":map[string]any{"type":"string","enum":[]string{"fail2ban","firewall"}}},"server_id","component"),
 	}
 }
@@ -170,11 +254,13 @@ func (a *App) hAssistantChat(w http.ResponseWriter,r *http.Request) {
 	client:=&http.Client{Timeout:45*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
 	allActions:=[]assistantAction{}
 	for turn:=0;turn<4;turn++ {
-		body:=map[string]any{"model":cfg.Model,"messages":messages,"tools":assistantTools(),"tool_choice":"auto","temperature":0.2,"max_tokens":1000}
+		body:=map[string]any{"model":cfg.Model,"messages":messages,"tools":assistantTools(cfg.Provider),"tool_choice":"auto","temperature":0.2,"max_tokens":1000}
 		b,_:=json.Marshal(body);req,err:=http.NewRequestWithContext(r.Context(),http.MethodPost,endpoint,bytes.NewReader(b));if err!=nil{writeErr(w,422,"Endpoint do assistente inválido.");return};req.Header.Set("Content-Type","application/json")
-		if cfg.Provider=="gemini" {req.Header.Set("x-goog-api-key",key)} else {req.Header.Set("Authorization","Bearer "+key)}
+		// Gemini's OpenAI-compatible endpoint authenticates with the standard
+		// Bearer header. x-goog-api-key is for Gemini's native REST endpoints.
+		req.Header.Set("Authorization","Bearer "+key)
 		resp,err:=client.Do(req);if err!=nil{writeErr(w,502,"Não foi possível conectar ao provedor de IA.");return}
-		data,readErr:=io.ReadAll(io.LimitReader(resp.Body,2<<20));resp.Body.Close();if readErr!=nil||resp.StatusCode<200||resp.StatusCode>=300{writeErr(w,502,fmt.Sprintf("O provedor de IA respondeu com erro HTTP %d.",resp.StatusCode));return}
+		data,readErr:=io.ReadAll(io.LimitReader(resp.Body,2<<20));resp.Body.Close();if readErr!=nil||resp.StatusCode<200||resp.StatusCode>=300{writeErr(w,502,"O provedor de IA recusou a solicitação: "+assistantProviderMessage(resp.StatusCode,data,key));return}
 		var completion assistantCompletion;if json.Unmarshal(data,&completion)!=nil||len(completion.Choices)==0{writeErr(w,502,"Resposta inválida do provedor de IA.");return}
 		msg:=completion.Choices[0].Message
 		if len(msg.ToolCalls)==0 {writeJSON(w,200,map[string]any{"message":msg.Content,"actions":allActions});return}
@@ -196,15 +282,15 @@ func (a *App) hAssistantLiveToken(w http.ResponseWriter,r *http.Request) {
 	client:=&http.Client{Timeout:15*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
 	if cfg.VoiceProvider=="gemini" {
 		model:=cfg.VoiceModel;if !strings.HasPrefix(model,"models/"){model="models/"+model}
-		body:=map[string]any{"uses":1,"expireTime":time.Now().UTC().Add(10*time.Minute).Format(time.RFC3339),"newSessionExpireTime":time.Now().UTC().Add(time.Minute).Format(time.RFC3339),"liveConnectConstraints":map[string]any{"model":model,"config":map[string]any{"responseModalities":[]string{"AUDIO"},"systemInstruction":map[string]any{"parts":[]map[string]string{{"text":instructions}}}}}}
-		b,_:=json.Marshal(body);req,_:=http.NewRequestWithContext(ctx,http.MethodPost,"https://generativelanguage.googleapis.com/v1alpha/authTokens",bytes.NewReader(b));req.Header.Set("Content-Type","application/json");req.Header.Set("x-goog-api-key",key)
-		resp,err:=client.Do(req);if err!=nil{writeErr(w,502,"Falha ao solicitar token temporário ao Gemini.");return};defer resp.Body.Close();var out struct{Name string `json:"name"`};if resp.StatusCode<200||resp.StatusCode>=300||json.NewDecoder(io.LimitReader(resp.Body,1<<20)).Decode(&out)!=nil||out.Name==""{writeErr(w,502,"O Gemini não emitiu um token de voz. Confira a chave e o modelo.");return}
+		body:=map[string]any{"uses":1,"expireTime":time.Now().UTC().Add(10*time.Minute).Format(time.RFC3339),"newSessionExpireTime":time.Now().UTC().Add(time.Minute).Format(time.RFC3339),"bidiGenerateContentSetup":map[string]any{"model":model,"generationConfig":map[string]any{"responseModalities":[]string{"AUDIO"}},"systemInstruction":map[string]any{"parts":[]map[string]string{{"text":instructions}}}}}
+		b,_:=json.Marshal(body);req,_:=http.NewRequestWithContext(ctx,http.MethodPost,"https://generativelanguage.googleapis.com/v1alpha/auth_tokens",bytes.NewReader(b));req.Header.Set("Content-Type","application/json");req.Header.Set("x-goog-api-key",key)
+		resp,err:=client.Do(req);if err!=nil{writeErr(w,502,"Falha ao solicitar token temporário ao Gemini.");return};defer resp.Body.Close();liveBody,_:=io.ReadAll(io.LimitReader(resp.Body,1<<20));var out struct{Name string `json:"name"`};if resp.StatusCode<200||resp.StatusCode>=300||json.Unmarshal(liveBody,&out)!=nil||out.Name==""{writeErr(w,502,"Gemini Live recusou o modelo/chave: "+assistantProviderMessage(resp.StatusCode,liveBody,key));return}
 		writeJSON(w,200,map[string]any{"provider":"gemini","token":out.Name,"model":model,"url":"wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained"});return
 	}
 	base:=strings.TrimRight(cfg.VoiceEndpoint,"/");if base==""{base="https://api.openai.com/v1"};if cfg.VoiceProvider=="custom"&&base=="https://api.openai.com/v1"{writeErr(w,422,"Configure o endpoint HTTPS do provedor de voz.");return}
 	body:=map[string]any{"expires_after":map[string]any{"anchor":"created_at","seconds":600},"session":map[string]any{"type":"realtime","model":cfg.VoiceModel,"instructions":instructions,"audio":map[string]any{"output":map[string]string{"voice":"marin"}},"tools":[]any{}}}
 	b,_:=json.Marshal(body);req,_:=http.NewRequestWithContext(ctx,http.MethodPost,base+"/realtime/client_secrets",bytes.NewReader(b));req.Header.Set("Content-Type","application/json");req.Header.Set("Authorization","Bearer "+key)
-	resp,err:=client.Do(req);if err!=nil{writeErr(w,502,"Falha ao solicitar token temporário de voz.");return};defer resp.Body.Close();var out struct{Value string `json:"value"`};if resp.StatusCode<200||resp.StatusCode>=300||json.NewDecoder(io.LimitReader(resp.Body,1<<20)).Decode(&out)!=nil||out.Value==""{writeErr(w,502,"O provedor não emitiu um token temporário de voz. Confira a chave, o modelo e o endpoint.");return}
+	resp,err:=client.Do(req);if err!=nil{writeErr(w,502,"Falha ao solicitar token temporário de voz.");return};defer resp.Body.Close();liveBody,_:=io.ReadAll(io.LimitReader(resp.Body,1<<20));var out struct{Value string `json:"value"`};if resp.StatusCode<200||resp.StatusCode>=300||json.Unmarshal(liveBody,&out)!=nil||out.Value==""{writeErr(w,502,"O provedor de voz recusou o modelo/chave: "+assistantProviderMessage(resp.StatusCode,liveBody,key));return}
 	writeJSON(w,200,map[string]any{"provider":"openai","token":out.Value,"model":cfg.VoiceModel,"url":base+"/realtime/calls"})
 }
 
