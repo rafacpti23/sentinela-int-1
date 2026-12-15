@@ -362,10 +362,88 @@ function eventsTable(events, showServer) {
 }
 
 async function historyModal() {
-  const box = h('div', null, 'Carregando…');
-  modal('Histórico de acessos e alertas', box, { cls: 'wide' });
-  try { fill(box, eventsTable(await api('GET', '/api/events'), true)); }
-  catch (e) { box.textContent = e.message; }
+  const kind = { ssh_login: 'Login SSH', panel_session: 'Sessão pelo painel', alert: 'Alerta', reveal: 'Credencial exibida', admin: 'Ação administrativa', panel_fail: 'Login recusado' };
+  const group = e => ['ssh_login', 'panel_session'].includes(e.kind) ? 'access'
+    : ['alert', 'panel_fail'].includes(e.kind) ? 'alert'
+    : ['reveal', 'admin'].includes(e.kind) ? 'audit' : 'other';
+  const groupLabel = { access: 'Acesso', alert: 'Alerta', audit: 'Auditoria', other: 'Evento' };
+  const search = h('input', { type: 'search', placeholder: 'Servidor, usuário, IP ou detalhe', 'aria-label': 'Buscar no histórico' });
+  const category = h('select', { 'aria-label': 'Filtrar por tipo' },
+    h('option', { value: '' }, 'Todos os tipos'), h('option', { value: 'access' }, 'Acessos'),
+    h('option', { value: 'alert' }, 'Alertas'), h('option', { value: 'audit' }, 'Auditoria'));
+  const serverFilter = h('select', { 'aria-label': 'Filtrar por servidor' },
+    h('option', { value: '' }, 'Todos os servidores'), ...servers.map(s => h('option', { value: s.id }, s.name)));
+  const period = h('select', { 'aria-label': 'Filtrar por período' },
+    h('option', { value: 'all' }, 'Qualquer período'), h('option', { value: '24h' }, 'Últimas 24 horas'),
+    h('option', { value: '7d' }, 'Últimos 7 dias'), h('option', { value: '30d' }, 'Últimos 30 dias'));
+  const count = h('p', { class: 'history-count', 'aria-live': 'polite' }, 'Carregando histórico…');
+  const list = h('div', { class: 'history-list', role: 'list', 'aria-label': 'Eventos registrados' });
+  const reset = h('button', { class: 'btn small', type: 'button', onclick: () => {
+    search.value = ''; category.value = ''; serverFilter.value = ''; period.value = 'all'; render(); search.focus();
+  } }, 'Limpar filtros');
+  const refresh = h('button', { class: 'btn small', type: 'button' }, 'Atualizar');
+  const box = h('div', { class: 'history-view' },
+    h('div', { class: 'history-controls' },
+      h('label', { class: 'history-search' }, h('span', null, 'Buscar'), search),
+      h('label', null, h('span', null, 'Tipo'), category),
+      h('label', null, h('span', null, 'Servidor'), serverFilter),
+      h('label', null, h('span', null, 'Período'), period)),
+    h('div', { class: 'history-summary' }, count, reset), list);
+  modal('Histórico de acessos e alertas', box, { cls: 'wide history-modal', headExtra: refresh });
+
+  let allEvents = [];
+  function render() {
+    const query = search.value.trim().toLocaleLowerCase('pt-BR');
+    const selectedGroup = category.value;
+    const selectedServer = serverFilter.value;
+    const now = Date.now();
+    const cutoff = period.value === '24h' ? now - 86400000 : period.value === '7d' ? now - 604800000 : period.value === '30d' ? now - 2592000000 : 0;
+    const matches = allEvents.filter(e => {
+      if (selectedGroup && group(e) !== selectedGroup) return false;
+      if (selectedServer && e.server_id !== selectedServer) return false;
+      if (cutoff && new Date(e.time).getTime() < cutoff) return false;
+      if (!query) return true;
+      const serverName = (servers.find(s => s.id === e.server_id) || {}).name || '';
+      return [kind[e.kind] || e.kind, groupLabel[group(e)], serverName, e.user, e.ip, e.method, e.detail]
+        .join(' ').toLocaleLowerCase('pt-BR').includes(query);
+    });
+    count.textContent = `${matches.length} de ${allEvents.length} eventos · exibindo até os 300 mais recentes`;
+    if (!allEvents.length) {
+      fill(list, h('div', { class: 'history-empty' }, h('strong', null, 'Nenhum evento registrado'),
+        h('span', null, 'Acessos, alertas e ações administrativas aparecerão aqui.')));
+      return;
+    }
+    if (!matches.length) {
+      fill(list, h('div', { class: 'history-empty' }, h('strong', null, 'Nenhum resultado'),
+        h('span', null, 'Tente mudar os filtros ou a busca.')));
+      return;
+    }
+    fill(list, matches.map(e => {
+      const serverName = (servers.find(s => s.id === e.server_id) || {}).name || '—';
+      const detail = [e.method, e.detail, e.seconds ? 'durou ' + (e.seconds < 90 ? e.seconds + ' s' : Math.round(e.seconds / 60) + ' min') : ''].filter(Boolean).join(' · ');
+      return h('article', { class: 'history-event ' + group(e), role: 'listitem' },
+        h('span', { class: 'history-event-mark', 'aria-hidden': 'true' }),
+        h('div', { class: 'history-event-content' },
+          h('div', { class: 'history-event-heading' },
+            h('span', { class: 'history-event-kind' }, kind[e.kind] || e.kind),
+            h('span', { class: 'history-event-group' }, groupLabel[group(e)]),
+            e.new_ip ? h('span', { class: 'chip badc' }, 'IP novo') : null,
+            h('span', { class: 'history-event-time', title: when(e.time) }, ago(e.time))),
+          h('div', { class: 'history-event-server' }, serverName),
+          detail ? h('p', { class: 'history-event-detail' }, detail) : null,
+          h('div', { class: 'history-event-meta' },
+            e.user ? h('span', null, h('b', null, 'Usuário '), e.user) : null,
+            e.ip ? h('span', null, h('b', null, 'Origem '), ip(e.ip)) : null))));
+    }));
+  }
+  [search, category, serverFilter, period].forEach(el => el.addEventListener(el === search ? 'input' : 'change', render));
+  refresh.onclick = async () => {
+    refresh.disabled = true; refresh.textContent = 'Atualizando…';
+    try { allEvents = await api('GET', '/api/events'); render(); }
+    catch (e) { fill(list, h('div', { class: 'history-empty error' }, e.message)); count.textContent = 'Não foi possível carregar o histórico.'; }
+    finally { refresh.disabled = false; refresh.textContent = 'Atualizar'; }
+  };
+  refresh.click();
 }
 
 function detailModal(id, startTab) {
