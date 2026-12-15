@@ -98,6 +98,8 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/totp/enable", a.authed(a.hTOTPEnable))
 	mux.HandleFunc("POST /api/totp/disable", a.authed(a.hTOTPDisable))
 	mux.HandleFunc("GET /api/servers", a.authed(a.hList))
+	mux.HandleFunc("GET /api/metrics", a.authed(a.hMetrics))
+	mux.HandleFunc("POST /api/servers/{id}/security/install", a.authed(a.hSecurityInstall))
 	mux.HandleFunc("POST /api/servers", a.authed(a.hCreate))
 	mux.HandleFunc("PUT /api/servers/{id}", a.authed(a.hUpdate))
 	mux.HandleFunc("DELETE /api/servers/{id}", a.authed(a.hDelete))
@@ -644,6 +646,52 @@ func (a *App) hList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+type metricSeries struct {
+	ServerID string         `json:"server_id"`
+	Name     string         `json:"name"`
+	Samples  []MetricSample `json:"samples"`
+}
+
+func (a *App) hMetrics(w http.ResponseWriter, r *http.Request) {
+	hours := 6
+	if raw := r.URL.Query().Get("hours"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > 24 {
+			writeErr(w, 422, "O período deve ser de 1 a 24 horas.")
+			return
+		}
+		hours = v
+	}
+	serverID := r.URL.Query().Get("server")
+	cutoff := time.Now().UTC().Add(-time.Duration(hours) * time.Hour)
+	out := []metricSeries{}
+	a.store.View(func(d *Data) {
+		for _, s := range d.Servers {
+			if serverID != "" && s.ID != serverID {
+				continue
+			}
+			series := metricSeries{ServerID: s.ID, Name: s.Name, Samples: []MetricSample{}}
+			for _, sample := range s.Metrics {
+				if !sample.Time.Before(cutoff) {
+					series.Samples = append(series.Samples, sample)
+				}
+			}
+			if len(series.Samples) == 0 && s.Report != nil {
+				at := s.Report.CollectedAt
+				if at.IsZero() && s.LastSeen != nil { at = *s.LastSeen }
+				if !at.IsZero() && !at.Before(cutoff) {
+					rep := s.Report
+					series.Samples = append(series.Samples, MetricSample{Time: at, CPU: rep.CPUPct,
+						MemUsedMB: rep.MemUsedMB, MemTotalMB: rep.MemTotalMB, DiskUsedGB: rep.DiskUsedGB,
+						DiskTotalGB: rep.DiskTotalGB, Load: rep.Load})
+				}
+			}
+			if len(series.Samples) > 0 { out = append(out, series) }
+		}
+	})
+	writeJSON(w, 200, map[string]any{"hours": hours, "series": out})
+}
+
 func (a *App) getServer(id string) (s Server, ok bool) {
 	a.store.View(func(d *Data) {
 		if p := d.server(id); p != nil {
@@ -1112,6 +1160,7 @@ func (a *App) hReport(w http.ResponseWriter, r *http.Request) {
 			d.addEvent(Event{ServerID: s.ID, Kind: "alert", Detail: x[1]})
 		}
 		s.LastSeen, s.Report = &now, &rep
+		s.recordMetric(&rep, now)
 
 		seen := map[string]bool{}
 		for _, e := range d.Events {
