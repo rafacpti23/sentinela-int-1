@@ -95,6 +95,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/password", a.authed(a.hPassword))
 	mux.HandleFunc("GET /api/settings", a.authed(a.hSettings))
 	mux.HandleFunc("PUT /api/settings/assistant", a.authed(a.hAssistantSettings))
+	mux.HandleFunc("GET /api/assistant/models", a.authed(a.hAssistantModels))
 	mux.HandleFunc("POST /api/assistant/chat", a.authed(a.hAssistantChat))
 	mux.HandleFunc("POST /api/assistant/live-token", a.authed(a.hAssistantLiveToken))
 	mux.HandleFunc("POST /api/totp/setup", a.authed(a.hTOTPSetup))
