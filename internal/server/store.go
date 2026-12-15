@@ -138,6 +138,7 @@ type Data struct {
 	NextEventID int64     `json:"next_event_id"`
 	Notify      *Notify   `json:"notify,omitempty"`
 	Canvas      *Canvas   `json:"canvas,omitempty"` // desenho do mapa (posições, serviços, conexões, redes)
+	Assistant   *AssistantSettings `json:"assistant,omitempty"`
 }
 
 const maxEvents = 5000
@@ -146,7 +147,7 @@ const maxEvents = 5000
 // própria: eventos de origem externa (login errado, relatórios de agente) não os expulsam.
 const maxAuditEvents = 2500
 
-func auditKind(k string) bool { return k == "admin" || k == "reveal" || k == "panel_session" }
+func auditKind(k string) bool { return k == "admin" || k == "reveal" || k == "panel_session" || k == "assistant_action" }
 
 // Store guarda tudo em um arquivo JSON (0600) com escrita atômica.
 // É suficiente para um painel de um usuário; trocar por SQLite/Postgres

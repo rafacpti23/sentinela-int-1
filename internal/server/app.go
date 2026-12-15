@@ -94,6 +94,9 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/logout", a.authed(a.hLogout))
 	mux.HandleFunc("POST /api/password", a.authed(a.hPassword))
 	mux.HandleFunc("GET /api/settings", a.authed(a.hSettings))
+	mux.HandleFunc("PUT /api/settings/assistant", a.authed(a.hAssistantSettings))
+	mux.HandleFunc("POST /api/assistant/chat", a.authed(a.hAssistantChat))
+	mux.HandleFunc("POST /api/assistant/live-token", a.authed(a.hAssistantLiveToken))
 	mux.HandleFunc("POST /api/totp/setup", a.authed(a.hTOTPSetup))
 	mux.HandleFunc("POST /api/totp/enable", a.authed(a.hTOTPEnable))
 	mux.HandleFunc("POST /api/totp/disable", a.authed(a.hTOTPDisable))
@@ -170,6 +173,9 @@ func (a *App) Handler() http.Handler {
 		conn := "'self'"
 		if reHostHeader.MatchString(r.Host) {
 			conn += " ws://" + r.Host + " wss://" + r.Host
+		}
+		for _, origin := range a.assistantCSPOrigins() {
+			conn += " " + origin
 		}
 		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "+
 			"connect-src "+conn+"; frame-ancestors 'none'")
@@ -376,7 +382,13 @@ func (a *App) hPassword(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) hSettings(w http.ResponseWriter, r *http.Request) {
 	var totp bool
-	a.store.View(func(d *Data) { totp = d.Admin.TOTPEnabled })
+	assistant := assistantSettingsView{}
+	a.store.View(func(d *Data) {
+		totp = d.Admin.TOTPEnabled
+		if d.Assistant != nil {
+			assistant = assistantView(d.Assistant)
+		}
+	})
 	var bins []string
 	if m, _ := filepath.Glob(filepath.Join(a.cfg.AgentDir, "sentinela-agent-linux-*")); m != nil {
 		for _, f := range m {
@@ -385,7 +397,7 @@ func (a *App) hSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"panel_public_key": a.panelPub, "totp_enabled": totp, "public_url": a.cfg.PublicURL,
-		"telegram": a.cfg.TelegramToken != "" && a.cfg.TelegramChat != "", "agent_archs": bins,
+		"telegram": a.cfg.TelegramToken != "" && a.cfg.TelegramChat != "", "agent_archs": bins, "assistant": assistant,
 	})
 }
 
