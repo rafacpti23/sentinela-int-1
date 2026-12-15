@@ -1,6 +1,8 @@
 name: Publicar binários do Sentinela
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
 
@@ -32,9 +34,11 @@ jobs:
           cd dist
           sha256sum sentinela-linux-amd64.tar.gz sentinela-linux-arm64.tar.gz > SHA256SUMS
       - name: Definir versão
+        if: github.event_name == 'push'
         id: meta
         run: echo "tag=build-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
       - name: Publicar release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
