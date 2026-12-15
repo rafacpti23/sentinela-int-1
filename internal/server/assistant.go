@@ -239,7 +239,12 @@ func (a *App) hAssistantModels(w http.ResponseWriter, r *http.Request) {
 type assistantMessage struct { Role string `json:"role"`; Content string `json:"content"` }
 type assistantAction struct { ServerID string `json:"server_id"`; ServerName string `json:"server_name"`; Component string `json:"component"`; Label string `json:"label"` }
 type assistantToolCall struct { ID string `json:"id"`; Type string `json:"type"`; Function struct { Name string `json:"name"`; Arguments string `json:"arguments"` } `json:"function"` }
-type assistantCompletion struct { Choices []struct { Message struct { Role string `json:"role"`; Content string `json:"content"`; ToolCalls []assistantToolCall `json:"tool_calls"` } `json:"message"` } `json:"choices"` }
+type assistantCompletion struct { Choices []struct { Message json.RawMessage `json:"message"` } `json:"choices"` }
+type assistantCompletionMessage struct {
+	Role string `json:"role"`
+	Content string `json:"content"`
+	ToolCalls []assistantToolCall `json:"tool_calls"`
+}
 
 func assistantTools(provider string) []any {
 	fn:=func(name,desc string,props map[string]any,required ...string) any {
@@ -300,11 +305,16 @@ func (a *App) hAssistantChat(w http.ResponseWriter,r *http.Request) {
 		resp,err:=client.Do(req);if err!=nil{writeErr(w,502,"Não foi possível conectar ao provedor de IA.");return}
 		data,readErr:=io.ReadAll(io.LimitReader(resp.Body,2<<20));resp.Body.Close();if readErr!=nil||resp.StatusCode<200||resp.StatusCode>=300{writeErr(w,502,"O provedor de IA recusou a solicitação: "+assistantProviderMessage(resp.StatusCode,data,key));return}
 		var completion assistantCompletion;if json.Unmarshal(data,&completion)!=nil||len(completion.Choices)==0{writeErr(w,502,"Resposta inválida do provedor de IA.");return}
-		msg:=completion.Choices[0].Message
+		rawMessage := completion.Choices[0].Message
+		var msg assistantCompletionMessage
+		if json.Unmarshal(rawMessage, &msg) != nil { writeErr(w,502,"Mensagem inválida do provedor de IA.");return }
 		if len(msg.ToolCalls)==0 {writeJSON(w,200,map[string]any{"message":msg.Content,"actions":allActions});return}
-		assistantToolCalls:=[]map[string]any{}
-		for _,tc:=range msg.ToolCalls {assistantToolCalls=append(assistantToolCalls,map[string]any{"id":tc.ID,"type":"function","function":map[string]any{"name":tc.Function.Name,"arguments":tc.Function.Arguments}})}
-		messages=append(messages,map[string]any{"role":"assistant","content":msg.Content,"tool_calls":assistantToolCalls})
+		// Keep provider-specific fields on the original assistant message. Gemini
+		// attaches thought_signature to function calls and requires it when the
+		// tool result is sent back in the next request.
+		var assistantMessage map[string]any
+		if json.Unmarshal(rawMessage, &assistantMessage) != nil { writeErr(w,502,"Mensagem inválida do provedor de IA.");return }
+		messages=append(messages,assistantMessage)
 		for _,tc:=range msg.ToolCalls { result,action:=a.assistantTool(tc.Function.Name,tc.Function.Arguments); if action!=nil {allActions=append(allActions,*action); a.store.Update(func(d *Data){d.addEvent(Event{ServerID:action.ServerID,Kind:"assistant_action",IP:a.clientIP(r),Detail:"Assistente sugeriu: "+action.Label+" (aguardando confirmação do administrador)"})})}; messages=append(messages,map[string]any{"role":"tool","tool_call_id":tc.ID,"content":result}) }
 	}
 	writeJSON(w,200,map[string]any{"message":"Consultei os dados disponíveis. Diga qual servidor ou informação deseja detalhar.","actions":allActions})
