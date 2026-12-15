@@ -77,6 +77,7 @@ func normalizeAssistantEndpoint(provider, raw string) (string, error) {
 }
 
 func (a *App) hAssistantSettings(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var in struct {
 		Password string `json:"password"`
 		Provider string `json:"provider"`
@@ -155,6 +156,7 @@ func (a *App) assistantTool(name,args string) (string,*assistantAction) {
 
 
 func (a *App) hAssistantChat(w http.ResponseWriter,r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var in struct { Messages []assistantMessage `json:"messages"` }
 	if !readJSON(w,r,&in,1<<16) { return }
 	if len(in.Messages)==0||len(in.Messages)>16 {writeErr(w,422,"Envie a conversa recente (até 16 mensagens).");return}
@@ -185,6 +187,7 @@ func (a *App) hAssistantChat(w http.ResponseWriter,r *http.Request) {
 }
 
 func (a *App) hAssistantLiveToken(w http.ResponseWriter,r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var cfg AssistantSettings; a.store.View(func(d *Data){if d.Assistant!=nil{cfg=*d.Assistant}})
 	if !cfg.VoiceEnabled {writeErr(w,409,"Ative a voz do assistente em Configurações.");return}
 	key,err:=a.vault.Open(cfg.VoiceAPIKeyEnc,"assistant:voice-key");if err!=nil||key==""{writeErr(w,409,"Configure a chave de voz em Configurações.");return}
