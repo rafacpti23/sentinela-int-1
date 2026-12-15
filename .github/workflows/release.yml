@@ -66,6 +66,7 @@ jobs:
             dist/sentinela-linux-amd64.tar.gz \
             dist/sentinela-linux-arm64.tar.gz \
             dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Sentinela $RELEASE_TAG" \
             --notes "Build automático do commit $GITHUB_SHA."
