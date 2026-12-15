@@ -989,9 +989,46 @@ async function settingsModal() {
       } }, 'Ativar')));
   };
   drawTOTP();
+  const ai = st.assistant || {};
+  const aiProvider = h('select', null, h('option', { value: 'openai' }, 'OpenAI'), h('option', { value: 'gemini' }, 'Gemini (API compatível)'), h('option', { value: 'custom' }, 'Custom (OpenAI compatible)'));
+  aiProvider.value = ai.provider || 'openai';
+  const aiModel = h('input', { type: 'text', maxlength: 120, value: ai.model || 'gpt-4.1-mini', placeholder: 'gpt-4.1-mini' });
+  const aiEndpoint = h('input', { type: 'url', value: ai.endpoint || (aiProvider.value === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta/openai' : 'https://api.openai.com/v1'), placeholder: 'https://…/v1' });
+  const aiKey = h('input', { type: 'password', autocomplete: 'new-password', placeholder: ai.configured ? 'Chave já salva; em branco mantém a atual' : 'Chave da API' });
+  const aiClear = h('input', { type: 'checkbox' });
+  const voiceOn = h('input', { type: 'checkbox', checked: !!ai.voice_enabled });
+  const voiceProvider = h('select', null, h('option', { value: 'openai' }, 'OpenAI Realtime'), h('option', { value: 'gemini' }, 'Gemini Live'), h('option', { value: 'custom' }, 'Custom Realtime (protocolo OpenAI/Gemini)'));
+  voiceProvider.value = ai.voice_provider || 'openai';
+  const voiceModel = h('input', { type: 'text', maxlength: 120, value: ai.voice_model || (voiceProvider.value === 'gemini' ? 'gemini-2.5-flash-native-audio-preview-12-2025' : 'gpt-realtime-2.1') });
+  const voiceEndpoint = h('input', { type: 'url', value: ai.voice_endpoint || (voiceProvider.value === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta/openai' : 'https://api.openai.com/v1'), placeholder: 'https://…/v1' });
+  const voiceKey = h('input', { type: 'password', autocomplete: 'new-password', placeholder: ai.voice_ready ? 'Chave já salva; em branco mantém a atual' : 'Chave da API de voz' });
+  const voiceClear = h('input', { type: 'checkbox' });
+  const aiStatus = h('span', { class: ai.configured ? 'ok' : 'warn' }, ai.configured ? 'Chave de chat configurada' : 'Configure a chave para conversar');
+  const aiSave = h('button', { class: 'btn primary', type: 'button', onclick: async e => {
+    const btn=e.currentTarget; btn.disabled=true;
+    try {
+      const pw=await askPassword('Salvar configuração da IA','Confirme a senha do painel. As chaves ficam cifradas no servidor e nunca são devolvidas ao navegador.');
+      if(!pw)return;
+      const res=await api('PUT','/api/settings/assistant',{password:pw,provider:aiProvider.value,model:aiModel.value,endpoint:aiEndpoint.value,api_key:aiKey.value,clear_api_key:aiClear.checked,
+        voice_enabled:voiceOn.checked,voice_provider:voiceProvider.value,voice_model:voiceModel.value,voice_endpoint:voiceEndpoint.value,voice_api_key:voiceKey.value,clear_voice_api_key:voiceClear.checked});
+      st.assistant=res.assistant; aiKey.value=''; voiceKey.value=''; aiKey.placeholder=res.assistant.configured?'Chave salva com segurança':'Chave da API'; voiceKey.placeholder=res.assistant.voice_ready?'Chave salva com segurança':'Chave da API de voz';
+      aiStatus.textContent=res.assistant.configured?'Chave de chat configurada':'Configure a chave para conversar'; aiStatus.className=res.assistant.configured?'ok':'warn';
+      toast('Configuração do assistente salva.');
+    } catch(ex){toast(ex.message,true);} finally {btn.disabled=false;}
+  } }, 'Salvar IA e voz');
+  aiProvider.addEventListener('change',()=>{if(aiProvider.value==='gemini'){if(aiEndpoint.value==='https://api.openai.com/v1')aiEndpoint.value='https://generativelanguage.googleapis.com/v1beta/openai';if(aiModel.value==='gpt-4.1-mini')aiModel.value='gemini-2.5-flash';}else if(aiProvider.value==='openai'){if(aiEndpoint.value.includes('generativelanguage.googleapis.com'))aiEndpoint.value='https://api.openai.com/v1';if(aiModel.value==='gemini-2.5-flash')aiModel.value='gpt-4.1-mini';}});
+  voiceProvider.addEventListener('change',()=>{voiceModel.placeholder=voiceProvider.value==='gemini'?'gemini-2.5-flash-native-audio-preview-12-2025':'gpt-realtime-2.1';if(voiceProvider.value==='gemini'){if(voiceEndpoint.value==='https://api.openai.com/v1')voiceEndpoint.value='https://generativelanguage.googleapis.com/v1beta/openai';if(voiceModel.value==='gpt-realtime-2.1')voiceModel.value='gemini-2.5-flash-native-audio-preview-12-2025';}else if(voiceProvider.value==='openai'){if(voiceEndpoint.value.includes('generativelanguage.googleapis.com'))voiceEndpoint.value='https://api.openai.com/v1';if(voiceModel.value.startsWith('gemini-'))voiceModel.value='gpt-realtime-2.1';}});
+  const aiBox = h('section',{class:'assistant-settings'},h('p',{class:'muted'},'As chaves são cifradas no servidor. O assistente pode consultar dados do painel; qualquer instalação sugerida exige confirmação e senha.'),
+    h('label',{class:'field'},h('span',null,'Provedor de chat'),aiProvider),h('div',{class:'row'},h('label',{class:'field'},h('span',null,'Modelo'),aiModel),h('label',{class:'field'},h('span',null,'Endpoint HTTPS (API compatível)'),aiEndpoint)),
+    h('label',{class:'field'},h('span',null,'Chave da API de chat'),aiKey),h('label',{class:'check'},aiClear,h('span',null,'Apagar a chave de chat salva')),
+    h('h4',null,'Voz em tempo real'),h('label',{class:'check'},voiceOn,h('span',null,'Habilitar conversa por voz (microfone e áudio do modelo)')),
+    h('div',{class:'row'},h('label',{class:'field'},h('span',null,'Provedor de voz'),voiceProvider),h('label',{class:'field'},h('span',null,'Modelo de voz'),voiceModel)),
+    h('label',{class:'field'},h('span',null,'Endpoint HTTPS (Realtime; deixe padrão para OpenAI/Gemini)'),voiceEndpoint),h('label',{class:'field'},h('span',null,'Chave da API de voz'),voiceKey),
+    h('label',{class:'check'},voiceClear,h('span',null,'Apagar a chave de voz salva')),h('div',{class:'form-actions'},aiStatus,aiSave));
   const cur = h('input', { type: 'password', autocomplete: 'current-password' });
   const nw = h('input', { type: 'password', autocomplete: 'new-password', minlength: 10 });
   fill(box, 
+    h('h4', null, 'Assistente IA'), aiBox,
     h('h4', null, 'Verificação em duas etapas (2FA)'), totpBox,
     h('h4', null, 'Chave pública do painel'),
     h('p', { class: 'muted' }, 'Servidores com autenticação "Chave do painel" precisam desta linha no ~/.ssh/authorized_keys. O cadastro pode instalar para você.'),
@@ -1011,4 +1048,40 @@ async function settingsModal() {
       h('label', { class: 'field', style: 'margin:0' }, h('span', null, 'Nova senha'), nw),
       h('button', { class: 'btn', style: 'flex:0' }, 'Trocar')));
 }
+let assistantVoiceSession = null;
+function assistantModal() {
+  const messages=[];
+  const chat=h('div',{class:'assistant-chat'});
+  const status=h('span',{class:'assistant-state'},'Pronto para ajudar');
+  const input=h('textarea',{rows:2,placeholder:'Pergunte sobre servidores, métricas, segurança ou eventos…',maxlength:4000,'aria-label':'Mensagem para o assistente'});
+  const send=h('button',{class:'btn primary',type:'submit'},'Enviar');
+  const voice=h('button',{class:'btn',type:'button',onclick:async()=>{try{if(assistantVoiceSession){assistantVoiceSession.stop();assistantVoiceSession=null;voice.textContent='🎙 Conversar por voz';status.textContent='Voz encerrada';return;}voice.disabled=true;status.textContent='Conectando ao modelo de voz…';assistantVoiceSession=await startAssistantVoice(chat,status);voice.textContent='■ Encerrar voz';}catch(e){toast(e.message||'Não foi possível iniciar a voz.',true);status.textContent=e.message||'Falha na conexão de voz';assistantVoiceSession=null;}finally{voice.disabled=false;}}},'🎙 Conversar por voz');
+  const render=()=>{fill(chat,...messages.map(m=>h('div',{class:'assistant-message '+m.role},h('b',null,m.role==='user'?'Você':'Sentinela'),h('p',null,m.content),...(m.actions||[]).map(a=>h('div',{class:'assistant-action'},h('span',null,a.label),h('button',{class:'btn small primary',onclick:async e=>{const pw=await askPassword('Confirmar ação do assistente','Confirme a senha do painel para '+a.label+'. A mudança será registrada no histórico.');if(!pw)return;e.currentTarget.disabled=true;try{const r=await api('POST','/api/servers/'+encodeURIComponent(a.server_id)+'/security/install',{password:pw,component:a.component});toast(r.message||'Ação concluída.');e.currentTarget.textContent='Concluído';await refresh();}catch(ex){toast(ex.message,true);e.currentTarget.disabled=false;} }},'Confirmar e executar'))))));chat.scrollTop=chat.scrollHeight;};
+  const form=h('form',{class:'assistant-compose',onsubmit:async e=>{e.preventDefault();const text=input.value.trim();if(!text)return;messages.push({role:'user',content:text});input.value='';render();send.disabled=true;status.textContent='Consultando o sistema…';try{const res=await api('POST','/api/assistant/chat',{messages:messages.filter(m=>m.role==='user'||m.role==='assistant').slice(-12).map(m=>({role:m.role,content:m.content}))});messages.push({role:'assistant',content:res.message||'Não recebi texto do provedor.',actions:res.actions||[]});status.textContent='Resposta recebida';}catch(ex){messages.push({role:'assistant',content:ex.message});status.textContent='Não foi possível consultar o modelo';}finally{send.disabled=false;render();input.focus();}}},input,h('div',{class:'assistant-controls'},voice,send));
+  const body=h('div',{class:'assistant-panel'},h('div',{class:'assistant-intro'},h('div',{class:'assistant-avatar large'},'S'),h('div',null,h('b',null,'Sentinela IA'),h('small',null,'Acesso de leitura ao painel · ações sempre confirmadas'))),chat,h('div',{class:'assistant-status-line'},status),form);
+  modal('Assistente do Sentinela',body,{cls:'wide',onClose:()=>{if(assistantVoiceSession){assistantVoiceSession.stop();assistantVoiceSession=null;}}});
+  messages.push({role:'assistant',content:'Olá! Posso consultar servidores, métricas, segurança e eventos. Se você pedir uma instalação de segurança, vou preparar a ação para sua confirmação.'});render();
+}
+
+function startAssistantVoice(chat,status) {
+  return api('POST','/api/assistant/live-token',{}).then(async info=>{
+    if(info.provider==='openai'){
+      const pc=new RTCPeerConnection(),audio=document.createElement('audio');audio.autoplay=true;audio.style.display='none';document.body.append(audio);pc.ontrack=e=>{audio.srcObject=e.streams[0];};
+      const stream=await navigator.mediaDevices.getUserMedia({audio:true});stream.getTracks().forEach(t=>pc.addTrack(t,stream));
+      const dc=pc.createDataChannel('sentinela-events');dc.onmessage=e=>{try{const v=JSON.parse(e.data);if(v.type==='response.output_audio_transcript.delta'||v.type==='response.output_text.delta'){let last=chat.lastElementChild;if(!last||!last.classList.contains('assistant')){last=h('div',{class:'assistant-message assistant'},h('b',null,'Sentinela'),h('p',null,''));chat.append(last);}last.querySelector('p').textContent+=v.delta||'';chat.scrollTop=chat.scrollHeight;}else if(v.type==='conversation.item.input_audio_transcription.completed'){chat.append(h('div',{class:'assistant-message user'},h('b',null,'Você'),h('p',null,v.transcript||'')));}}catch(_){}};
+      const offer=await pc.createOffer();await pc.setLocalDescription(offer);const res=await fetch(info.url,{method:'POST',headers:{Authorization:'Bearer '+info.token,'Content-Type':'application/sdp'},body:offer.sdp});if(!res.ok)throw new Error('O provedor recusou a sessão WebRTC ('+res.status+').');await pc.setRemoteDescription({type:'answer',sdp:await res.text()});status.textContent='Voz conectada. Fale naturalmente.';
+      return {stop(){stream.getTracks().forEach(t=>t.stop());pc.close();audio.remove();}};
+    }
+    if(info.provider==='gemini'){
+      const ws=new WebSocket(info.url+'?access_token='+encodeURIComponent(info.token));let audioCtx=null,stream=null,source=null,processor=null,nextPlay=0;
+      await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=()=>reject(new Error('Falha ao abrir a conexão Gemini Live.'));setTimeout(()=>reject(new Error('Tempo esgotado ao conectar a voz.')),12000);});
+      ws.onmessage=e=>{try{const msg=JSON.parse(e.data),parts=msg.serverContent?.modelTurn?.parts||[];for(const p of parts){const raw=p.inlineData?.data;if(raw&&audioCtx){const bytes=Uint8Array.from(atob(raw),c=>c.charCodeAt(0)),view=new Int16Array(bytes.buffer),buf=audioCtx.createBuffer(1,view.length,24000),channel=buf.getChannelData(0);for(let i=0;i<view.length;i++)channel[i]=view[i]/32768;const src=audioCtx.createBufferSource();src.buffer=buf;src.connect(audioCtx.destination);nextPlay=Math.max(nextPlay,audioCtx.currentTime);src.start(nextPlay);nextPlay+=buf.duration;}if(p.text)chat.append(h('div',{class:'assistant-message assistant'},h('b',null,'Sentinela'),h('p',null,p.text)));}const tr=msg.serverContent?.inputTranscription?.text;if(tr)chat.append(h('div',{class:'assistant-message user'},h('b',null,'Você'),h('p',null,tr)));}catch(_){}};
+      ws.send(JSON.stringify({setup:{model:info.model,generationConfig:{responseModalities:['AUDIO']},systemInstruction:{parts:[{text:'Você é o Sentinela. Responda em português, consulte apenas informações fornecidas na conversa e nunca alegue que executou uma ação. Informe que alterações precisam ser confirmadas no painel.'}]}}));
+      audioCtx=new AudioContext();stream=await navigator.mediaDevices.getUserMedia({audio:true});source=audioCtx.createMediaStreamSource(stream);processor=audioCtx.createScriptProcessor(4096,1,1);processor.onaudioprocess=e=>{if(ws.readyState!==WebSocket.OPEN)return;const input=e.inputBuffer.getChannelData(0),ratio=audioCtx.sampleRate/16000,len=Math.floor(input.length/ratio),pcm=new Int16Array(len);for(let i=0;i<len;i++){const v=Math.max(-1,Math.min(1,input[Math.floor(i*ratio)]));pcm[i]=v<0?v*32768:v*32767;}const raw=new Uint8Array(pcm.buffer);let bin='';for(let i=0;i<raw.length;i++)bin+=String.fromCharCode(raw[i]);ws.send(JSON.stringify({realtimeInput:{audio:{mimeType:'audio/pcm;rate=16000',data:btoa(bin)}}}));};source.connect(processor);processor.connect(audioCtx.destination);status.textContent='Gemini Live conectado. Fale naturalmente.';
+      return {stop(){stream?.getTracks().forEach(t=>t.stop());processor?.disconnect();source?.disconnect();audioCtx?.close();ws.close();}};
+    }
+    throw new Error('Provedor de voz não suportado.');
+  });
+}
+
 // boot() é chamado no fim de canvas.js (a tela principal está lá).
